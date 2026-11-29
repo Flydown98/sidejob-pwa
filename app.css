@@ -83,3 +83,13 @@
 @media(max-width:560px){.date-status-row{grid-template-columns:1fr auto auto}.check-chip{min-height:40px;padding:0 8px;font-size:12px}.toolbar .check-chip{flex:0 0 auto}.day-status-badges span{font-size:8px;padding:1px 3px}}
 
 .product-photo{display:block;width:72px;height:72px;object-fit:contain;background:#f3f4f6;border-radius:8px;margin:0 0 6px;cursor:zoom-in}.product-btn>.product-photo{width:100%;height:110px}.photo-field{margin-top:12px}.modal-box{max-height:90vh;overflow:auto}#productPhotoPreview .product-photo,#entryPhotoPreview .product-photo{width:130px;height:130px;margin-top:8px}#photoViewer{border:0;border-radius:16px;max-width:94vw;max-height:94vh;padding:12px}#photoViewer::backdrop{background:rgba(15,23,42,.7)}#largeProductPhoto{display:block;max-width:85vw;max-height:75vh;object-fit:contain;margin-top:10px}button:disabled{opacity:.5;cursor:wait}@media print{.product-photo,#photoViewer{display:none!important}}
+
+/* Long product names remain readable in cards, drafts and summary tables. */
+.product-name,.product-btn strong{display:block;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.5}
+.product-btn,.entry>div{min-width:0}
+.product-db-entry{grid-template-columns:minmax(0,1fr) auto}
+.product-summary td:first-child,.daily-detail td:nth-child(3),.monthly-detail td:nth-child(3){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;vertical-align:top}
+.product-summary .product-photo,.daily-detail .product-photo,.monthly-detail .product-photo{max-width:100%;height:auto;max-height:72px}
+.selected-product-name{margin-top:8px;padding:8px 10px;background:#f8fafc;border-radius:8px}
+@media(min-width:761px){.product-summary,.daily-detail,.monthly-detail{table-layout:fixed}.product-summary th:first-child,.daily-detail th:nth-child(3),.monthly-detail th:nth-child(3){width:28%}}
+@media(max-width:760px){.product-summary .product-name,.daily-detail .product-name,.monthly-detail .product-name{font-size:12px}.product-db-entry .row-actions{align-self:start}}
