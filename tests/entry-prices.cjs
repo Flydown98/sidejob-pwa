@@ -3,12 +3,12 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const http=require('node:http');
 
-const schemas={Products:['id','name','ownerPrice','active'],Workers:['id','name','role','active'],Entries:['id','date','workerId','productId','qty','ownerPriceSnapshot','workerPriceSnapshot','reportPriceSnapshot','createdAt','active','deletedAt']};
-const seed={Products:[['p1','기존 품목',500,true],['p2','다른 품목',300,true],['gone','삭제 품목',100,false],['free','무료 품목',0,true]],Workers:[['owner-a','주인장','owner',true],['w1','직원','worker',true]],Entries:[['saved','2026-12-10','w1','p1',2,200,150,220,'2026-12-10T03:00:00Z',true,''],['legacy','2026-12-10','w1','p1',3,'','','','2026-12-10T03:00:00Z',true,''],['owner','2026-12-10','owner-a','p1',1,200,150,220,'2026-12-10T03:00:00Z',true,''],['zero','2026-12-10','w1','free',1,0,0,0,'2026-12-10T03:00:00Z',true,'']]};
+const schemas={Settings:['key','value','updatedAt'],Products:['id','name','ownerPrice','active'],Workers:['id','name','role','active'],Entries:['id','date','workerId','productId','qty','ownerPriceSnapshot','workerPriceSnapshot','reportPriceSnapshot','createdAt','active','deletedAt']};
+const seed={Settings:[],Products:[['p1','기존 품목',500,true],['p2','다른 품목',300,true],['gone','삭제 품목',100,false],['free','무료 품목',0,true]],Workers:[['owner-a','주인장','owner',true],['w1','직원','worker',true]],Entries:[['saved','2026-12-10','w1','p1',2,200,150,220,'2026-12-10T03:00:00Z',true,''],['legacy','2026-12-10','w1','p1',3,'','','','2026-12-10T03:00:00Z',true,''],['owner','2026-12-10','owner-a','p1',1,200,150,220,'2026-12-10T03:00:00Z',true,''],['zero','2026-12-10','w1','free',1,0,0,0,'2026-12-10T03:00:00Z',true,'']]};
 function fixture(){
  const data=Object.fromEntries(Object.keys(seed).map(k=>[k,[schemas[k].slice(),...structuredClone(seed[k])]]));
- const sheet=name=>({getLastRow:()=>data[name].length,getLastColumn:()=>data[name][0].length,getDataRange:()=>({getValues:()=>structuredClone(data[name])}),getRange:(r,c,n=1,m=1)=>({getValues:()=>data[name].slice(r-1,r-1+n).map(row=>row.slice(c-1,c-1+m)),setValue:v=>{data[name][r-1][c-1]=v},setValues:values=>values.forEach((row,i)=>row.forEach((v,j)=>{(data[name][r-1+i]??=[])[c-1+j]=v}))})});
- const ctx=vm.createContext({console,PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='ACCESS_KEY'?'test-only':'db'})},SpreadsheetApp:{openById:()=>({getSheetByName:sheet})},Utilities:{getUuid:()=> 'new-entry',formatDate:(d,tz,fmt)=>fmt==='yyyy-MM-dd'?new Date(d).toISOString().slice(0,10):'12:00:00'},Session:{getScriptTimeZone:()=> 'Asia/Seoul'},ContentService:{createTextOutput:text=>({setMimeType:()=>text}),MimeType:{JSON:'json'}}});
+ const sheet=name=>({appendRow:row=>data[name].push(row.slice()),getLastRow:()=>data[name].length,getLastColumn:()=>data[name][0].length,getDataRange:()=>({getValues:()=>structuredClone(data[name])}),getRange:(r,c,n=1,m=1)=>({getValues:()=>data[name].slice(r-1,r-1+n).map(row=>row.slice(c-1,c-1+m)),setValue:v=>{data[name][r-1][c-1]=v},setValues:values=>values.forEach((row,i)=>row.forEach((v,j)=>{(data[name][r-1+i]??=[])[c-1+j]=v}))})});
+ const ctx=vm.createContext({console,PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='ACCESS_KEY'?'test-only':'db'})},LockService:{getScriptLock:()=>({waitLock:()=>{},releaseLock:()=>{}})},SpreadsheetApp:{flush:()=>{},openById:()=>({getSheetByName:name=>data[name]?sheet(name):null,insertSheet:name=>{data[name]=[];return sheet(name)}})},Utilities:{getUuid:()=> 'new-entry',formatDate:(d,tz,fmt)=>fmt==='yyyy-MM-dd'?new Date(d).toISOString().slice(0,10):'12:00:00'},Session:{getScriptTimeZone:()=> 'Asia/Seoul'},ContentService:{createTextOutput:text=>({setMimeType:()=>text}),MimeType:{JSON:'json'}}});
  vm.runInContext(fs.readFileSync('apps-script/Code.gs','utf8'),ctx);
  const api=req=>JSON.parse(ctx.doPost({postData:{contents:JSON.stringify({accessKey:'test-only',...req})}}));
  return {ctx,data,api};
@@ -77,7 +77,7 @@ async function verifyBrowser(){
  let browser;
  try{
   const {chromium}=require('playwright');browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox']});const page=await browser.newPage({viewport:{width:390,height:844}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.route('https://script.google.com/**',async route=>{const req=route.request().postDataJSON();await route.fulfill({json:req.action==='getDailyStatus'?{ok:true,data:{}}:api(req)})});
+  await page.route('https://script.google.com/**',async route=>{const req=route.request().postDataJSON();await route.fulfill({json:api(req)})});
   await page.addInitScript(()=>localStorage.setItem('sidejobAccessKey','test-only'));
   await page.goto('http://127.0.0.1:8126');await page.waitForSelector('[data-add-product]');
   await page.click('[data-tab="daily"]');await page.fill('#dailyDate','2026-12-10');await page.click('#loadDaily');

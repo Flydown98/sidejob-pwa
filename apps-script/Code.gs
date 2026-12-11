@@ -36,7 +36,7 @@ function setupSystem(){
   return {spreadsheetId:ssId,backupFolderId:folderId,accessKey:props.getProperty('ACCESS_KEY')};
 }
 
-function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v15'}})}
+function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v16'}})}
 function doPost(e){
   try{
     const req=JSON.parse(e.postData?.contents||'{}');
@@ -53,10 +53,13 @@ function route_(action,r){
     case 'updateProduct': return saveProduct_(r.id,r.name,r.ownerPrice,r.imageData);
     case 'deleteProduct': return softDelete_(SHEETS.PRODUCTS,r.id);
     case 'addWorker': return addWorker_(r.name);
+    case 'updateWorker': return updateWorker_(r.id,r.name);
     case 'deleteWorker': return deleteWorker_(r.id);
     case 'addEntries': return addEntries_(r.entries||[]);
     case 'deleteEntry': return deleteEntry_(r.id);
     case 'updateEntry': return updateEntry_(r.id,r.date,r.productId,r.qty);
+    case 'getDailyStatus': return getDailyStatus_(r.date);
+    case 'saveDailyStatus': return saveDailyStatus_(r.date,r.delivery,r.visit);
     case 'dailySummary': return dailySummary_(r.date,r.workerId);
     case 'monthlySummary': return monthlySummary_(r.month,r.workerId);
     case 'backupNow': return backupDatabase_();
@@ -76,6 +79,14 @@ function saveProduct_(id,name,ownerPrice,imageData){
   id=Utilities.getUuid();appendObject_(sh,['id','name','ownerPrice','active','createdAt','updatedAt','imageData'],{id,name,ownerPrice,active:true,createdAt:now,updatedAt:now,imageData:imageData||''});return {id};
 }
 function addWorker_(name){name=String(name||'').trim();if(!name)throw new Error('작업자 이름이 필요합니다.');const rows=readObjects_(SHEETS.WORKERS,true);if(rows.some(x=>bool_(x.active)&&String(x.name).toLowerCase()===name.toLowerCase()))throw new Error('같은 작업자 이름이 이미 있습니다.');const id=Utilities.getUuid(),now=new Date();appendObject_(db_().getSheetByName(SHEETS.WORKERS),['id','name','role','active','createdAt','updatedAt'],{id,name,role:'worker',active:true,createdAt:now,updatedAt:now});return{id};}
+function updateWorker_(id,name){
+  id=String(id||'').trim();name=String(name||'').trim();
+  if(!name)throw new Error('작업자 이름이 필요합니다.');
+  const rows=readObjects_(SHEETS.WORKERS,true),row=rows.find(x=>String(x.id)===id&&bool_(x.active));
+  if(!row)throw new Error('작업자를 찾을 수 없습니다.');
+  if(rows.some(x=>bool_(x.active)&&String(x.id)!==id&&String(x.name).trim().toLowerCase()===name.toLowerCase()))throw new Error('같은 작업자 이름이 이미 있습니다.');
+  updateRow_(db_().getSheetByName(SHEETS.WORKERS),row._row,{name,updatedAt:new Date()});return{id};
+}
 function deleteWorker_(id){if(id==='owner-a')throw new Error('주인장 A는 삭제할 수 없습니다.');return softDelete_(SHEETS.WORKERS,id)}
 function softDelete_(sheetName,id){const sh=db_().getSheetByName(sheetName),rows=readObjects_(sheetName,true),row=rows.find(x=>x.id===id);if(!row)throw new Error('대상을 찾을 수 없습니다.');updateRow_(sh,row._row,{active:false,updatedAt:new Date()});return{id}}
 function addEntries_(entries){if(!Array.isArray(entries)||!entries.length)throw new Error('저장할 작업내역이 없습니다.');const ss=db_(),sh=ss.getSheetByName(SHEETS.ENTRIES),products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id'),now=new Date();const rows=[];
@@ -124,6 +135,37 @@ function updateEntry_(id,date,productId,qty){
   updateRow_(sh,row._row,{date,productId,qty,ownerPriceSnapshot:prices.owner,workerPriceSnapshot:prices.worker,reportPriceSnapshot:prices.report});
   return{id};
 }
+function requireStatusDate_(date){
+  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||isNaN(new Date(date))||new Date(date).toISOString().slice(0,10)!==date)throw new Error('일자 표시 날짜가 올바르지 않습니다.');
+}
+function dailyStatuses_(month){
+  const statuses={};
+  for(const row of readObjects_(SHEETS.SETTINGS)){
+    const key=String(row.key||'');if(!key.startsWith('dailyStatus:'))continue;
+    const date=key.slice('dailyStatus:'.length);if(month&&date.slice(0,7)!==month)continue;
+    requireStatusDate_(date);
+    let value;try{value=JSON.parse(row.value)}catch(e){throw new Error(date+' 일자 표시 데이터를 확인하세요.')}
+    statuses[date]={date,delivery:bool_(value.delivery),visit:bool_(value.visit)};
+  }
+  return statuses;
+}
+function getDailyStatus_(date){
+  requireStatusDate_(date);return dailyStatuses_(date.slice(0,7))[date]||{date,delivery:false,visit:false};
+}
+function saveDailyStatus_(date,delivery,visit){
+  requireStatusDate_(date);
+  if(typeof delivery!=='boolean'||typeof visit!=='boolean')throw new Error('택배·방문 표시 값이 올바르지 않습니다.');
+  const status={date,delivery,visit},key='dailyStatus:'+date,lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  try{
+    const ss=db_();let sh=ss.getSheetByName(SHEETS.SETTINGS);
+    if(!sh)sh=ss.insertSheet(SHEETS.SETTINGS);
+    if(sh.getLastRow()===0)sh.appendRow(['key','value','updatedAt']);
+    const row=readObjects_(SHEETS.SETTINGS,true).find(x=>String(x.key)===key),patch={key,value:JSON.stringify({delivery,visit}),updatedAt:new Date()};
+    if(row)updateRow_(sh,row._row,patch);else appendObject_(sh,sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String),patch);
+    SpreadsheetApp.flush();return status;
+  }finally{lock.releaseLock()}
+}
 function dailySummary_(date,workerId){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw new Error('조회 날짜가 필요합니다.');
   const products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id');
@@ -141,7 +183,7 @@ function dailySummary_(date,workerId){
     bp[pk].qty+=q;bp[pk].ownerTotal+=ownerAmt;bp[pk].workerPayout+=workerAmt;bp[pk].reportTotal+=reportAmt;
     detail.push({id:e.id,date:normalizeDate_(e.date),createdAtLabel:formatDateTime_(e.createdAt),workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
   }
-  return{date,workerId:workerId||'',totals:{ownerTotal,workerPayoutTotal,reportTotal},byWorker:Object.values(bw),byProduct:Object.values(bp),entries:detail};
+  return{date,status:getDailyStatus_(date),workerId:workerId||'',totals:{ownerTotal,workerPayoutTotal,reportTotal},byWorker:Object.values(bw),byProduct:Object.values(bp),entries:detail};
 }
 
 function monthlySummary_(month,workerId){
@@ -160,7 +202,7 @@ function monthlySummary_(month,workerId){
     byWorker[w.id].qty+=q;byWorker[w.id].ownerTotal+=ownerAmt;byWorker[w.id].workerPayout+=workerAmt;byWorker[w.id].reportTotal+=reportAmt;
     detail.push({id:e.id,date:d,workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
   }
-  return{month,workerId:workerId||'',totals:{qty,ownerTotal,workerPayoutTotal,reportTotal},byDate:Object.values(byDate).sort((a,b)=>a.date.localeCompare(b.date)),byWorker:Object.values(byWorker).sort((a,b)=>String(a.workerName).localeCompare(String(b.workerName),'ko')),entries:detail.sort((a,b)=>a.date.localeCompare(b.date))};
+  return{month,statuses:dailyStatuses_(month),workerId:workerId||'',totals:{qty,ownerTotal,workerPayoutTotal,reportTotal},byDate:Object.values(byDate).sort((a,b)=>a.date.localeCompare(b.date)),byWorker:Object.values(byWorker).sort((a,b)=>String(a.workerName).localeCompare(String(b.workerName),'ko')),entries:detail.sort((a,b)=>a.date.localeCompare(b.date))};
 }
 
 function installDailyBackupTrigger(){ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='scheduledBackup').forEach(t=>ScriptApp.deleteTrigger(t));ScriptApp.newTrigger('scheduledBackup').timeBased().everyDays(1).atHour(3).create()}
