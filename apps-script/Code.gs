@@ -56,6 +56,7 @@ function route_(action,r){
     case 'deleteWorker': return deleteWorker_(r.id);
     case 'addEntries': return addEntries_(r.entries||[]);
     case 'deleteEntry': return deleteEntry_(r.id);
+    case 'updateEntry': return updateEntry_(r.id,r.date,r.productId,r.qty);
     case 'dailySummary': return dailySummary_(r.date,r.workerId);
     case 'monthlySummary': return monthlySummary_(r.month,r.workerId);
     case 'backupNow': return backupDatabase_();
@@ -88,6 +89,38 @@ function deleteEntry_(id){
   if(row.active===false||String(row.active).toLowerCase()==='false')throw new Error('이미 삭제된 작업내역입니다.');
   updateRow_(sh,row._row,{active:false,deletedAt:new Date()});return{id};
 }
+// Blank/invalid cells are missing prices; a genuine numeric zero is a saved price.
+function priceValue_(value){
+  if(typeof value!=='number'&&typeof value!=='string')return null;
+  if(typeof value==='string'){
+    value=value.trim().replace(/원$/, '').trim();
+    if(!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(value))return null;
+    value=value.replace(/,/g,'');
+  }
+  const n=Number(value);return Number.isFinite(n)&&n>=0?n:null;
+}
+function entryPrices_(entry,product){
+  const savedOwner=priceValue_(entry.ownerPriceSnapshot),currentOwner=priceValue_(product.ownerPrice);
+  const owner=savedOwner??currentOwner;
+  if(owner===null)throw new Error('작업내역 '+entry.id+'의 저장 단가와 현재 품목 단가를 확인하세요.');
+  return {owner,worker:priceValue_(entry.workerPriceSnapshot)??Math.max(0,owner-50),report:priceValue_(entry.reportPriceSnapshot)??Math.round(owner*1.1)};
+}
+function updateEntry_(id,date,productId,qty){
+  id=String(id||'').trim();productId=String(productId||'').trim();qty=Number(qty);
+  if(!id)throw new Error('수정할 작업내역 ID가 없습니다.');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||''))||isNaN(new Date(date))||new Date(date).toISOString().slice(0,10)!==date)throw new Error('날짜 형식이 올바르지 않습니다.');
+  if(!Number.isSafeInteger(qty)||qty<1)throw new Error('수량은 1 이상의 정수여야 합니다.');
+  const sh=db_().getSheetByName(SHEETS.ENTRIES),row=readObjects_(SHEETS.ENTRIES,true).find(x=>String(x.id)===id);
+  if(!row)throw new Error('작업내역을 찾을 수 없습니다.');
+  if(!entryIsActive_(row))throw new Error('이미 삭제된 작업내역입니다.');
+  const product=readObjects_(SHEETS.PRODUCTS).find(x=>String(x.id)===productId),changed=String(row.productId)!==productId;
+  if(!productId||(changed&&(!product||!bool_(product.active))))throw new Error('유효하지 않은 품목입니다.');
+  const prices=entryPrices_(changed?{id}:row,product||{});
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);
+  for(const key of ['ownerPriceSnapshot','workerPriceSnapshot','reportPriceSnapshot'])if(!headers.includes(key)){headers.push(key);sh.getRange(1,headers.length).setValue(key)}
+  updateRow_(sh,row._row,{date,productId,qty,ownerPriceSnapshot:prices.owner,workerPriceSnapshot:prices.worker,reportPriceSnapshot:prices.report});
+  return{id};
+}
 function dailySummary_(date,workerId){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw new Error('조회 날짜가 필요합니다.');
   const products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id');
@@ -95,7 +128,7 @@ function dailySummary_(date,workerId){
   let ownerTotal=0,workerPayoutTotal=0,reportTotal=0;const bw={},bp={},detail=[];
   for(const e of entries){
     const p=products[e.productId]||{name:'삭제된 품목'},w=workers[e.workerId]||{id:e.workerId,name:'삭제된 작업자',role:'worker'},q=Number(e.qty)||0;
-    const op=Number(e.ownerPriceSnapshot)||0,wp=Number(e.workerPriceSnapshot)||0,rp=Number(e.reportPriceSnapshot)||Math.round(op*1.1),isOwner=w.role==='owner';
+    const {owner:op,worker:wp,report:rp}=entryPrices_(e,p),isOwner=w.role==='owner';
     const ownerAmt=op*q,workerAmt=isOwner?0:wp*q,reportAmt=(isOwner?op:rp)*q,payoutUnit=isOwner?op:wp,payoutTotal=payoutUnit*q;
     ownerTotal+=ownerAmt;workerPayoutTotal+=workerAmt;reportTotal+=reportAmt;
     if(!bw[w.id])bw[w.id]={workerId:w.id,workerName:w.name,role:w.role,qty:0,ownerTotal:0,workerPayout:0,reportTotal:0};
@@ -103,7 +136,7 @@ function dailySummary_(date,workerId){
     const pk=e.productId+'|'+op+'|'+wp+'|'+rp;
     if(!bp[pk])bp[pk]={productId:e.productId,productName:p.name,imageData:p.imageData||'',qty:0,ownerPrice:op,workerPrice:wp,reportPrice:rp,ownerTotal:0,workerPayout:0,reportTotal:0};
     bp[pk].qty+=q;bp[pk].ownerTotal+=ownerAmt;bp[pk].workerPayout+=workerAmt;bp[pk].reportTotal+=reportAmt;
-    detail.push({id:e.id,createdAtLabel:formatDateTime_(e.createdAt),workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
+    detail.push({id:e.id,date:normalizeDate_(e.date),createdAtLabel:formatDateTime_(e.createdAt),workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
   }
   return{date,workerId:workerId||'',totals:{ownerTotal,workerPayoutTotal,reportTotal},byWorker:Object.values(bw),byProduct:Object.values(bp),entries:detail};
 }
@@ -115,7 +148,7 @@ function monthlySummary_(month,workerId){
   let qty=0,ownerTotal=0,workerPayoutTotal=0,reportTotal=0;const byDate={},byWorker={},detail=[];
   for(const e of entries){
     const p=products[e.productId]||{name:'삭제된 품목'},w=workers[e.workerId]||{id:e.workerId,name:'삭제된 작업자',role:'worker'},q=Number(e.qty)||0;
-    const op=Number(e.ownerPriceSnapshot)||0,wp=Number(e.workerPriceSnapshot)||0,rp=Number(e.reportPriceSnapshot)||Math.round(op*1.1),isOwner=w.role==='owner';
+    const {owner:op,worker:wp,report:rp}=entryPrices_(e,p),isOwner=w.role==='owner';
     const ownerAmt=op*q,workerAmt=isOwner?0:wp*q,reportAmt=(isOwner?op:rp)*q,payoutUnit=isOwner?op:wp,payoutTotal=payoutUnit*q;
     qty+=q;ownerTotal+=ownerAmt;workerPayoutTotal+=workerAmt;reportTotal+=reportAmt;
     const d=normalizeDate_(e.date);if(!byDate[d])byDate[d]={date:d,qty:0,ownerTotal:0,workerPayoutTotal:0,reportTotal:0};

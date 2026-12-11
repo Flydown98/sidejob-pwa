@@ -86,12 +86,13 @@ function table(headers,rows,cls=''){if(!rows.length)return '<div class="empty">�
 
 function openEntryEdit(id,context){
   const source=context==='daily'?state.dailyData:state.monthlyData,entry=source?.entries?.find(x=>String(x.id)===String(id));if(!entry)return toast('수정할 내역을 찾을 수 없습니다. 다시 조회해주세요.');
-  $('#entryId').value=entry.id;$('#entryContext').value=context;$('#entryWorkerName').value=entry.workerName;$('#entryDate').value=entry.date;$('#entryQty').value=entry.qty;
+  $('#entryId').value=entry.id;$('#entryContext').value=context;$('#entryWorkerName').value=entry.workerName;$('#entryDate').value=entry.date||(context==='daily'?$('#dailyDate').value:'');$('#entryQty').value=entry.qty;
   const active=state.products.filter(p=>p.active!==false);let options=active.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');if(!active.some(p=>String(p.id)===String(entry.productId)))options=`<option value="${esc(entry.productId)}">${esc(entry.productName)} (기존)</option>`+options;$('#entryProduct').innerHTML=options;$('#entryProduct').value=entry.productId;renderEntryPhoto();$('#entryModal').classList.add('open');
 }
 async function saveEntryEdit(){
-  const id=$('#entryId').value,date=$('#entryDate').value,productId=$('#entryProduct').value,qty=Math.floor(Number($('#entryQty').value)),context=$('#entryContext').value;if(!date||!productId||!qty||qty<1)return toast('날짜·품목·수량을 확인하세요.');
-  try{await api('updateEntry',{id,date,productId,qty});$('#entryModal').classList.remove('open');toast('작업내역 수정 완료');if(context==='daily')await loadDaily();else await loadMonthly()}catch(e){toast(e.message)}
+  const id=$('#entryId').value,date=$('#entryDate').value,productId=$('#entryProduct').value,qty=Number($('#entryQty').value),context=$('#entryContext').value;if(!date||!productId||!Number.isSafeInteger(qty)||qty<1)return toast('날짜·품목·수량을 확인하세요.');
+  const button=$('#saveEntryEdit');if(button.disabled)return;button.disabled=true;
+  try{await api('updateEntry',{id,date,productId,qty});$('#entryModal').classList.remove('open');if(state.dailyData||context==='daily')await loadDaily();if(state.monthlyData||context==='monthly')await loadMonthly();toast('작업내역 수정 완료')}catch(e){toast(e.message)}finally{button.disabled=false}
 }
 
 let productImageData='',photoRevision=0;
