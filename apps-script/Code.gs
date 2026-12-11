@@ -36,7 +36,7 @@ function setupSystem(){
   return {spreadsheetId:ssId,backupFolderId:folderId,accessKey:props.getProperty('ACCESS_KEY')};
 }
 
-function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v16'}})}
+function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v17'}})}
 function doPost(e){
   try{
     const req=JSON.parse(e.postData?.contents||'{}');
@@ -90,8 +90,10 @@ function updateWorker_(id,name){
 function deleteWorker_(id){if(id==='owner-a')throw new Error('주인장 A는 삭제할 수 없습니다.');return softDelete_(SHEETS.WORKERS,id)}
 function softDelete_(sheetName,id){const sh=db_().getSheetByName(sheetName),rows=readObjects_(sheetName,true),row=rows.find(x=>x.id===id);if(!row)throw new Error('대상을 찾을 수 없습니다.');updateRow_(sh,row._row,{active:false,updatedAt:new Date()});return{id}}
 function addEntries_(entries){if(!Array.isArray(entries)||!entries.length)throw new Error('저장할 작업내역이 없습니다.');const ss=db_(),sh=ss.getSheetByName(SHEETS.ENTRIES),products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id'),now=new Date();const rows=[];
-  for(const e of entries){const p=products[e.productId],w=workers[e.workerId],q=Math.floor(Number(e.qty));if(!p||!bool_(p.active))throw new Error('유효하지 않은 품목이 포함되어 있습니다.');if(!w||!bool_(w.active))throw new Error('유효하지 않은 작업자가 포함되어 있습니다.');if(!/^\d{4}-\d{2}-\d{2}$/.test(String(e.date||'')))throw new Error('날짜 형식이 올바르지 않습니다.');if(!Number.isFinite(q)||q<=0)throw new Error('수량은 1 이상이어야 합니다.');const owner=Number(p.ownerPrice),worker=Math.max(0,owner-50),report=Math.round(owner*1.1);rows.push([Utilities.getUuid(),e.date,w.id,p.id,q,owner,worker,report,now,true,'']);}
-  sh.getRange(sh.getLastRow()+1,1,rows.length,rows[0].length).setValues(rows);return{count:rows.length};
+  for(const e of entries){const p=products[e.productId],w=workers[e.workerId],q=Number(e.qty);if(!p||!bool_(p.active))throw new Error('유효하지 않은 품목이 포함되어 있습니다.');if(!w||!bool_(w.active))throw new Error('유효하지 않은 작업자가 포함되어 있습니다.');if(!validWorkDate_(e.date))throw new Error('날짜 형식이 올바르지 않습니다.');if(!Number.isSafeInteger(q)||q<=0)throw new Error('수량은 1 이상이어야 합니다.');const owner=priceValue_(p.ownerPrice);if(owner===null)throw new Error('품목 기준단가가 올바르지 않습니다.');const worker=Math.max(0,owner-50),report=Math.round(owner*1.1);rows.push({id:Utilities.getUuid(),date:e.date,workerId:w.id,productId:p.id,qty:q,ownerPriceSnapshot:owner,workerPriceSnapshot:worker,reportPriceSnapshot:report,createdAt:now,active:true,deletedAt:''});}
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);
+  for(const key of Object.keys(rows[0]))if(!headers.includes(key)){headers.push(key);sh.getRange(1,headers.length).setValue(key)}
+  sh.getRange(sh.getLastRow()+1,1,rows.length,headers.length).setValues(rows.map(row=>headers.map(key=>row[key]??'')));return{count:rows.length};
 }
 function deleteEntry_(id){
   id=String(id||'').trim();if(!id)throw new Error('삭제할 작업내역 ID가 없습니다.');
@@ -122,7 +124,7 @@ function entryPrices_(entry,product){
 function updateEntry_(id,date,productId,qty){
   id=String(id||'').trim();productId=String(productId||'').trim();qty=Number(qty);
   if(!id)throw new Error('수정할 작업내역 ID가 없습니다.');
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||''))||isNaN(new Date(date))||new Date(date).toISOString().slice(0,10)!==date)throw new Error('날짜 형식이 올바르지 않습니다.');
+  if(!validWorkDate_(date))throw new Error('날짜 형식이 올바르지 않습니다.');
   if(!Number.isSafeInteger(qty)||qty<1)throw new Error('수량은 1 이상의 정수여야 합니다.');
   const sh=db_().getSheetByName(SHEETS.ENTRIES),row=readObjects_(SHEETS.ENTRIES,true).find(x=>String(x.id)===id);
   if(!row)throw new Error('작업내역을 찾을 수 없습니다.');
@@ -135,8 +137,9 @@ function updateEntry_(id,date,productId,qty){
   updateRow_(sh,row._row,{date,productId,qty,ownerPriceSnapshot:prices.owner,workerPriceSnapshot:prices.worker,reportPriceSnapshot:prices.report});
   return{id};
 }
+function validWorkDate_(date){return typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&!isNaN(new Date(date))&&new Date(date).toISOString().slice(0,10)===date}
 function requireStatusDate_(date){
-  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||isNaN(new Date(date))||new Date(date).toISOString().slice(0,10)!==date)throw new Error('일자 표시 날짜가 올바르지 않습니다.');
+  if(!validWorkDate_(date))throw new Error('일자 표시 날짜가 올바르지 않습니다.');
 }
 function dailyStatuses_(month){
   const statuses={};
@@ -181,7 +184,7 @@ function dailySummary_(date,workerId){
     const pk=e.productId+'|'+op+'|'+wp+'|'+rp;
     if(!bp[pk])bp[pk]={productId:e.productId,productName:p.name,imageData:p.imageData||'',qty:0,ownerPrice:op,workerPrice:wp,reportPrice:rp,ownerTotal:0,workerPayout:0,reportTotal:0};
     bp[pk].qty+=q;bp[pk].ownerTotal+=ownerAmt;bp[pk].workerPayout+=workerAmt;bp[pk].reportTotal+=reportAmt;
-    detail.push({id:e.id,date:normalizeDate_(e.date),createdAtLabel:formatDateTime_(e.createdAt),workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
+    detail.push({id:e.id,workerId:e.workerId,ownerPrice:op,workerPrice:wp,reportPrice:rp,currentOwnerPrice:priceValue_(p.ownerPrice),date:normalizeDate_(e.date),createdAtLabel:formatDateTime_(e.createdAt),workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
   }
   return{date,status:getDailyStatus_(date),workerId:workerId||'',totals:{ownerTotal,workerPayoutTotal,reportTotal},byWorker:Object.values(bw),byProduct:Object.values(bp),entries:detail};
 }
@@ -200,14 +203,14 @@ function monthlySummary_(month,workerId){
     byDate[d].qty+=q;byDate[d].ownerTotal+=ownerAmt;byDate[d].workerPayoutTotal+=workerAmt;byDate[d].reportTotal+=reportAmt;
     if(!byWorker[w.id])byWorker[w.id]={workerId:w.id,workerName:w.name,role:w.role,qty:0,ownerTotal:0,workerPayout:0,reportTotal:0};
     byWorker[w.id].qty+=q;byWorker[w.id].ownerTotal+=ownerAmt;byWorker[w.id].workerPayout+=workerAmt;byWorker[w.id].reportTotal+=reportAmt;
-    detail.push({id:e.id,date:d,workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
+    detail.push({id:e.id,workerId:e.workerId,ownerPrice:op,workerPrice:wp,reportPrice:rp,currentOwnerPrice:priceValue_(p.ownerPrice),date:d,workerName:w.name,role:w.role,productName:p.name,productId:e.productId,imageData:p.imageData||'',qty:q,payoutUnit,payoutTotal,reportTotal:reportAmt});
   }
   return{month,statuses:dailyStatuses_(month),workerId:workerId||'',totals:{qty,ownerTotal,workerPayoutTotal,reportTotal},byDate:Object.values(byDate).sort((a,b)=>a.date.localeCompare(b.date)),byWorker:Object.values(byWorker).sort((a,b)=>String(a.workerName).localeCompare(String(b.workerName),'ko')),entries:detail.sort((a,b)=>a.date.localeCompare(b.date))};
 }
 
 function installDailyBackupTrigger(){ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='scheduledBackup').forEach(t=>ScriptApp.deleteTrigger(t));ScriptApp.newTrigger('scheduledBackup').timeBased().everyDays(1).atHour(3).create()}
 function scheduledBackup(){backupDatabase_()}
-function backupDatabase_(){const props=PropertiesService.getScriptProperties(),ss=db_(),folderId=props.getProperty('BACKUP_FOLDER_ID');if(!folderId)throw new Error('백업 폴더가 설정되지 않았습니다. setupSystem()을 먼저 실행하세요.');const folder=DriveApp.getFolderById(folderId),stamp=Utilities.formatDate(new Date(),Session.getScriptTimeZone()||'Asia/Seoul','yyyyMMdd_HHmmss');const snapshot={version:1,createdAt:new Date().toISOString(),products:readObjects_(SHEETS.PRODUCTS),workers:readObjects_(SHEETS.WORKERS),entries:readObjects_(SHEETS.ENTRIES)};const file=folder.createFile(`부업정산_backup_${stamp}.json`,JSON.stringify(snapshot,null,2),MimeType.PLAIN_TEXT);return{fileName:file.getName(),fileId:file.getId()}}
+function backupDatabase_(){const props=PropertiesService.getScriptProperties(),ss=db_(),folderId=props.getProperty('BACKUP_FOLDER_ID');if(!folderId)throw new Error('백업 폴더가 설정되지 않았습니다. setupSystem()을 먼저 실행하세요.');const folder=DriveApp.getFolderById(folderId),stamp=Utilities.formatDate(new Date(),Session.getScriptTimeZone()||'Asia/Seoul','yyyyMMdd_HHmmss');const snapshot={version:1,createdAt:new Date().toISOString(),products:readObjects_(SHEETS.PRODUCTS),workers:readObjects_(SHEETS.WORKERS),entries:readObjects_(SHEETS.ENTRIES),settings:readObjects_(SHEETS.SETTINGS)};const file=folder.createFile(`부업정산_backup_${stamp}.json`,JSON.stringify(snapshot,null,2),MimeType.PLAIN_TEXT);return{fileName:file.getName(),fileId:file.getId()}}
 
 function db_(){const id=PropertiesService.getScriptProperties().getProperty('DB_SPREADSHEET_ID');if(!id)throw new Error('DB가 없습니다. Apps Script에서 setupSystem()을 먼저 실행하세요.');return SpreadsheetApp.openById(id)}
 function ensureSheet_(ss,name,headers){let sh=ss.getSheetByName(name);if(!sh)sh=ss.insertSheet(name);if(sh.getLastRow()===0)sh.appendRow(headers);else sh.getRange(1,1,1,headers.length).setValues([headers]);sh.setFrozenRows(1);return sh}

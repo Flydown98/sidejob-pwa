@@ -2,7 +2,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const state={products:[],workers:[],draft:[],dailyData:null,monthlyData:null,accessKey:localStorage.getItem('sidejobAccessKey')||'',installPrompt:null};
 const won=n=>`${Math.round(Number(n)||0).toLocaleString('ko-KR')}원`;
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
-const calcPrices=p=>({owner:Number(p.ownerPrice),worker:Math.max(0,Number(p.ownerPrice)-50),report:Math.round(Number(p.ownerPrice)*1.1)});
+const calcPrices=p=>{const owner=Number(String(p.ownerPrice??'').trim().replace(/원$/, '').replace(/,/g,''));return {owner,worker:Math.max(0,owner-50),report:Math.round(owner*1.1)}};
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2200)}
 function setStatus(text,type=''){const el=$('#status');el.textContent=text;el.className=`status ${type}`}
 function apiUrl(){return (window.APP_CONFIG?.API_URL||'').trim()}
@@ -100,6 +100,19 @@ function openProduct(p){photoRevision++;productImageData=p?.imageData||'';$('#pr
 function updatePricePreview(){const v=Number($('#ownerPrice').value)||0;$('#pricePreview').textContent=v?`주인장 ${won(v)} (수수료 없음) / 직원 지급 ${won(Math.max(0,v-50))} / 직원 보고 ${won(Math.round(v*1.1))}`:''}
 function switchTab(id){$$('.tab').forEach(x=>x.classList.toggle('active',x.dataset.tab===id));$$('.panel').forEach(x=>x.classList.toggle('active',x.id===id));window.scrollTo({top:0,behavior:'smooth'})}
 
+function preparePrintData(data,products){
+  const productMap=new Map(products.map(p=>[String(p.id),p])),summary=new Map();
+  const entries=(data.entries||[]).map(x=>{
+    const p=productMap.get(String(x.productId)),raw=p?.ownerPrice??x.currentOwnerPrice??x.ownerPrice;
+    const owner=Number(String(raw).trim().replace(/원$/, '').replace(/,/g,'')),valid=raw!==null&&raw!==undefined&&raw!==''&&Number.isFinite(owner)&&owner>=0;
+    const c=valid?{owner,worker:Math.max(0,owner-50),report:Math.round(owner*1.1)}:{owner:Number(x.ownerPrice),worker:Number(x.workerPrice),report:Number(x.reportPrice)};
+    const q=Number(x.qty)||0,isOwner=x.role==='owner',id=String(x.workerId);
+    if(!summary.has(id))summary.set(id,{workerId:x.workerId,workerName:x.workerName,role:x.role,qty:0,ownerTotal:0,workerPayout:0,reportTotal:0});
+    const sum=summary.get(id);sum.qty+=q;sum.ownerTotal+=c.owner*q;sum.workerPayout+=isOwner?0:c.worker*q;sum.reportTotal+=(isOwner?c.owner:c.report)*q;
+    return {...x,ownerPrice:c.owner,workerPrice:c.worker,reportPrice:c.report};
+  });
+  return {entries,byWorker:[...summary.values()]};
+}
 function groupPrintEntries(entries, role, fullRate=false){
   const map=new Map();
   for(const x of entries){
@@ -114,8 +127,11 @@ async function printMonthly(fullRate=false){
   const month=$('#monthlyMonth').value;if(!month)return toast('인쇄할 월을 선택하세요.');
   try{
     toast(fullRate?'원단가 인쇄자료 준비 중':'직원단가 인쇄자료 준비 중');
-    const data=await api('monthlySummary',{month,workerId:''});
-    const workers=state.workers.filter(w=>w.active!==false).sort((a,b)=>(a.role==='owner'?-1:b.role==='owner'?1:String(a.name).localeCompare(String(b.name),'ko')));
+    const [source,bootstrap]=await Promise.all([api('monthlySummary',{month,workerId:''}),api('bootstrap')]);
+    const data=preparePrintData(source,bootstrap.products||[]);
+    const workerMap=new Map((bootstrap.workers||[]).map(w=>[String(w.id),w]));
+    for(const x of data.byWorker)if(!workerMap.has(String(x.workerId)))workerMap.set(String(x.workerId),{id:x.workerId,name:x.workerName,role:x.role});
+    const workers=[...workerMap.values()].sort((a,b)=>(a.role==='owner'?-1:b.role==='owner'?1:String(a.name).localeCompare(String(b.name),'ko')));
     const summaryMap=Object.fromEntries((data.byWorker||[]).map(x=>[String(x.workerId),x]));
     let pages='';
 
@@ -165,14 +181,18 @@ function bind(){
     const cd=e.target.closest('[data-calendar-date]');if(cd){$('#dailyDate').value=cd.dataset.calendarDate;$('#dailyWorker').value=$('#monthlyWorker').value;switchTab('daily');return loadDaily()}
     const mw=e.target.closest('[data-month-worker]');if(mw){$('#monthlyWorker').value=mw.dataset.monthWorker;return loadMonthly()}
     const ee=e.target.closest('[data-edit-entry]');if(ee)return openEntryEdit(ee.dataset.editEntry,ee.dataset.entryContext);
-    const de=e.target.closest('[data-delete-entry]');if(de){if(!confirm('이 작업내역을 삭제할까요? 합계에서도 제외됩니다.'))return;try{await api('deleteEntry',{id:de.dataset.deleteEntry});toast('삭제 완료');if(de.dataset.deleteContext==='daily')await loadDaily();else await loadMonthly()}catch(err){toast(err.message)}return}
+    const de=e.target.closest('[data-delete-entry]');if(de){if(!confirm('이 작업내역을 삭제할까요? 합계에서도 제외됩니다.'))return;try{await api('deleteEntry',{id:de.dataset.deleteEntry});toast('삭제 완료');if(state.dailyData||de.dataset.deleteContext==='daily')await loadDaily();if(state.monthlyData||de.dataset.deleteContext==='monthly')await loadMonthly()}catch(err){toast(err.message)}return}
     const ep=e.target.closest('[data-edit-product]');if(ep)return openProduct(state.products.find(x=>String(x.id)===String(ep.dataset.editProduct)));
     const dp=e.target.closest('[data-delete-product]');if(dp&&confirm('이 품목을 삭제(비활성화)할까요? 기존 작업내역은 유지됩니다.')){try{await api('deleteProduct',{id:dp.dataset.deleteProduct});await refreshAll();toast('품목 삭제 완료')}catch(err){toast(err.message)}return}
     const ew=e.target.closest('[data-edit-worker]');if(ew){const w=state.workers.find(x=>String(x.id)===String(ew.dataset.editWorker));if(!w)return toast('작업자를 찾을 수 없습니다.');const name=prompt(`${w.role==='owner'?'주인장':'작업자'} 이름을 변경하세요.`,w.name);if(name===null)return;const trimmed=name.trim();if(!trimmed)return toast('이름을 입력하세요.');try{await api('updateWorker',{id:w.id,name:trimmed});await refreshAll();toast('이름 수정 완료')}catch(err){toast(err.message)}return}
     const dw=e.target.closest('[data-delete-worker]');if(dw&&confirm('이 작업자를 삭제(비활성화)할까요? 기존 작업내역은 유지됩니다.')){try{await api('deleteWorker',{id:dw.dataset.deleteWorker});await refreshAll();toast('작업자 삭제 완료')}catch(err){toast(err.message)}return}
   });
   document.addEventListener('change',e=>{if(e.target.matches('[data-qty-input]')){const i=Number(e.target.dataset.qtyInput);state.draft[i].qty=Math.max(1,Math.floor(Number(e.target.value)||1));renderDraft()}});
-  $('#saveEntries').onclick=async()=>{if(!state.draft.length)return toast('저장할 작업이 없습니다.');try{await api('addEntries',{entries:state.draft});const count=state.draft.length;state.draft=[];renderDraft();toast(`${count}건 저장 완료`)}catch(e){toast(e.message)}};
+  $('#saveEntries').onclick=async()=>{
+    if($('#saveEntries').disabled)return;if(!state.draft.length)return toast('저장할 작업이 없습니다.');
+    const controls=$$('#work button,#work input,#work select'),disabled=controls.map(x=>x.disabled),entries=state.draft.map(x=>({...x}));controls.forEach(x=>x.disabled=true);
+    try{await api('addEntries',{entries});state.draft=[];renderDraft();toast(`${entries.length}건 저장 완료`)}catch(e){toast(e.message)}finally{controls.forEach((x,i)=>x.disabled=disabled[i])}
+  };
   $('#clearDraft').onclick=()=>{if(state.draft.length&&confirm('입력 중인 내용을 모두 비울까요?')){state.draft=[];renderDraft()}};
   $('#workDate').onchange=loadWorkDayStatus;$('#workDelivery').onchange=saveWorkDayStatus;$('#workVisit').onchange=saveWorkDayStatus;$('#dailyDate').onchange=loadDaily;$('#dailyDelivery').onchange=saveDailyViewStatus;$('#dailyVisit').onchange=saveDailyViewStatus;
   $('#loadDaily').onclick=loadDaily;$('#loadMonthly').onclick=loadMonthly;$('#monthlyWorker').onchange=loadMonthly;$('#dailyWorker').onchange=loadDaily;$('#printMonthly').onclick=()=>printMonthly(false);$('#printMonthlyFull').onclick=()=>printMonthly(true);
@@ -180,7 +200,7 @@ function bind(){
   $('#saveProduct').onclick=async()=>{const id=$('#productId').value,name=$('#productName').value.trim(),ownerPrice=Number($('#ownerPrice').value);if(!name||ownerPrice<0)return toast('품목명과 기준단가를 확인하세요.');try{await api(id?'updateProduct':'addProduct',{id,name,ownerPrice,imageData:productImageData});$('#productModal').classList.remove('open');await refreshAll();toast('품목 저장 완료')}catch(e){toast(e.message)}};
   $('#addWorker').onclick=async()=>{const name=$('#newWorkerName').value.trim();if(!name)return toast('작업자 이름을 입력하세요.');try{await api('addWorker',{name});$('#newWorkerName').value='';await refreshAll();toast('작업자 추가 완료')}catch(e){toast(e.message)}};
   $('#backupNow').onclick=async()=>{try{const d=await api('backupNow');toast(`백업 완료: ${d.fileName}`)}catch(e){toast(e.message)}};
-  $('#saveAccessKey').onclick=async()=>{const key=$('#accessKey').value.trim();if(!key)return toast('접속키를 입력하세요.');state.accessKey=key;localStorage.setItem('sidejobAccessKey',key);$('#authModal').classList.remove('open');await refreshAll()};
+  $('#saveAccessKey').onclick=async()=>{const key=$('#accessKey').value.trim();if(!key)return toast('접속키를 입력하세요.');state.accessKey=key;localStorage.setItem('sidejobAccessKey',key);$('#authModal').classList.remove('open');await refreshAll();await loadWorkDayStatus()};
   $('#installApp').onclick=async()=>{if(state.installPrompt){state.installPrompt.prompt();const result=await state.installPrompt.userChoice;state.installPrompt=null;$('#installApp').hidden=true;if(result.outcome==='accepted')toast('앱 설치를 시작합니다.')}else toast(/iPhone|iPad|iPod/.test(navigator.userAgent)?'Safari 공유 → 홈 화면에 추가를 눌러주세요.':'브라우저 메뉴에서 앱 설치 또는 홈 화면에 추가를 선택해주세요.')};
 }
 function num(v){return Math.round(Number(v)||0).toLocaleString('ko-KR')}

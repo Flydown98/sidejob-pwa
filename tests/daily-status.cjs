@@ -62,6 +62,10 @@ async function browserTest(){
   assert.equal(await badges.textContent(),'택배방문');
   await page.click('[data-tab="daily"]');const clear=page.waitForResponse(r=>r.request().postDataJSON()?.action==='saveDailyStatus');await page.uncheck('#dailyDelivery');await clear;
   await page.reload();await page.waitForSelector('[data-add-product]');await page.waitForFunction(()=>document.querySelector('#workVisit').checked);assert.equal(await page.isChecked('#workDelivery'),false);
+  const login=await browser.newPage();
+  await login.route('https://script.google.com/**',async route=>{await route.fulfill({json:api(route.request().postDataJSON())})});
+  await login.goto('http://127.0.0.1:8127');await login.locator('#authModal.open').waitFor();await login.fill('#accessKey','test-only');await login.click('#saveAccessKey');
+  await login.waitForFunction(()=>document.querySelector('#workVisit').checked);await login.close();
   assert.deepEqual(failures,[]);
   console.log('PASS daily-status browser: actual API routes on startup, work checkbox save/reload, daily checkbox synchronization, monthly calendar badges and worker filter, clearing persists, no unknown-action/JS errors');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}

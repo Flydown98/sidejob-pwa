@@ -39,6 +39,7 @@ jobs:
         run: |
           node tests/entry-prices.cjs --backend
           node tests/daily-status.cjs --backend
+          node tests/remaining-functions.cjs --backend
       - name: Install Google clasp CLI
         run: npm install --prefix "$RUNNER_TEMP/clasp-cli" @google/clasp@3.4.1 --no-audit --no-fund
       - name: Update existing Apps Script deployment
