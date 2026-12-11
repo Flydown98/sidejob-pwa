@@ -36,7 +36,7 @@ function setupSystem(){
   return {spreadsheetId:ssId,backupFolderId:folderId,accessKey:props.getProperty('ACCESS_KEY')};
 }
 
-function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready'}})}
+function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v15'}})}
 function doPost(e){
   try{
     const req=JSON.parse(e.postData?.contents||'{}');
@@ -89,7 +89,7 @@ function deleteEntry_(id){
   if(row.active===false||String(row.active).toLowerCase()==='false')throw new Error('이미 삭제된 작업내역입니다.');
   updateRow_(sh,row._row,{active:false,deletedAt:new Date()});return{id};
 }
-// Blank/invalid cells are missing prices; a genuine numeric zero is a saved price.
+// Parse zero separately from blank/invalid cells; resolve unpriced snapshot sets below.
 function priceValue_(value){
   if(typeof value!=='number'&&typeof value!=='string')return null;
   if(typeof value==='string'){
@@ -100,10 +100,13 @@ function priceValue_(value){
   const n=Number(value);return Number.isFinite(n)&&n>=0?n:null;
 }
 function entryPrices_(entry,product){
-  const savedOwner=priceValue_(entry.ownerPriceSnapshot),currentOwner=priceValue_(product.ownerPrice);
-  const owner=savedOwner??currentOwner;
+  const savedOwner=priceValue_(entry.ownerPriceSnapshot),savedWorker=priceValue_(entry.workerPriceSnapshot),savedReport=priceValue_(entry.reportPriceSnapshot),currentOwner=priceValue_(product.ownerPrice);
+  // Entries created before the product was priced can contain zero in every snapshot.
+  // Resolve that whole price set together so worker/report zeros cannot mask the current rate.
+  const unpriced=(savedOwner===null||savedOwner===0)&&(savedWorker===null||savedWorker===0)&&(savedReport===null||savedReport===0)&&currentOwner>0;
+  const owner=unpriced?currentOwner:(savedOwner??currentOwner);
   if(owner===null)throw new Error('작업내역 '+entry.id+'의 저장 단가와 현재 품목 단가를 확인하세요.');
-  return {owner,worker:priceValue_(entry.workerPriceSnapshot)??Math.max(0,owner-50),report:priceValue_(entry.reportPriceSnapshot)??Math.round(owner*1.1)};
+  return {owner,worker:(!unpriced?savedWorker:null)??Math.max(0,owner-50),report:(!unpriced?savedReport:null)??Math.round(owner*1.1)};
 }
 function updateEntry_(id,date,productId,qty){
   id=String(id||'').trim();productId=String(productId||'').trim();qty=Number(qty);
