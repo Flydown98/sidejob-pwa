@@ -82,6 +82,39 @@ async function browserTests(){
     assert.deepEqual(errors,[]);
    }finally{await page.close()}
   });
+  await check('Product edits and directly typed quantities refresh both open reports',async()=>{
+   const f=fixture(),{page}=await pageFor(f);
+   try{
+    const waitTotal=(period,amount)=>page.waitForFunction(([key,value])=>
+     document.getElementById(key+'ReportTotal').textContent===value,[period,amount]);
+    await page.click('[data-tab="monthly"]');
+    await page.fill('#monthlyMonth','2026-12');
+    await page.click('#loadMonthly');
+    await waitTotal('monthly','2,290원');
+    await page.click('[data-tab="daily"]');
+    await page.fill('#dailyDate','2026-12-10');
+    await page.click('#loadDaily');
+    await waitTotal('daily','2,290원');
+    await page.click('[data-tab="products"]');
+    await page.click('[data-edit-product="free"]');
+    assert.equal(await page.inputValue('#ownerPrice'),'0');
+    await page.fill('#ownerPrice','200');
+    await page.click('#saveProduct');
+    for(const key of ['monthly','daily'])await waitTotal(key,'2,510원');
+    assert.deepEqual(f.data.Entries.at(-1).slice(5,8),[0,0,0]);
+    await page.click('[data-tab="work"]');
+    await page.fill('#workDate','2026-12-10');
+    await page.selectOption('#workerSelect','w1');
+    await page.click('[data-add-product="free"]');
+    await page.fill('[data-qty-input]','2.5');
+    await page.click('#saveEntries');
+    assert.equal(f.data.Entries.length,5);
+    await page.fill('[data-qty-input]','3');
+    await page.click('#saveEntries');
+    for(const key of ['monthly','daily'])await waitTotal(key,'3,170원');
+    assert.equal(f.data.Entries.at(-1)[4],3);
+   }finally{await page.close()}
+  });
   await check('Rapid save sends a single work batch',async()=>{
    const f=fixture(),{page,saves}=await pageFor(f,true);try{
     await page.click('[data-add-product="p1"]');

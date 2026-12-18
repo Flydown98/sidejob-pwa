@@ -36,12 +36,20 @@ function setupSystem(){
   return {spreadsheetId:ssId,backupFolderId:folderId,accessKey:props.getProperty('ACCESS_KEY')};
 }
 
-function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v17'}})}
+function doGet(){return json_({ok:true,data:{service:'sidejob-settlement-api',status:'ready',version:'v18'}})}
 function doPost(e){
   try{
     const req=JSON.parse(e.postData?.contents||'{}');
     verifyAccess_(req.accessKey);
-    const data=route_(req.action,req);
+    // Serialize sheet mutations, including last-row selection and snapshot writes.
+    const writes=['addEntries','updateEntry','deleteEntry','addProduct','updateProduct','deleteProduct','addWorker','updateWorker','deleteWorker'];
+    const lock=writes.includes(req.action)?LockService.getScriptLock():null;
+    if(lock)lock.waitLock(30000);
+    let data;
+    try{
+      data=route_(req.action,req);
+      if(lock)SpreadsheetApp.flush();
+    }finally{if(lock)lock.releaseLock()}
     return json_({ok:true,data});
   }catch(err){return json_({ok:false,error:String(err&&err.message?err.message:err)})}
 }
@@ -70,12 +78,12 @@ function route_(action,r){
 function bootstrap_(){return {products:readObjects_(SHEETS.PRODUCTS).filter(x=>bool_(x.active)),workers:readObjects_(SHEETS.WORKERS).filter(x=>bool_(x.active))}}
 function saveProduct_(id,name,ownerPrice,imageData){
   if(imageData!==undefined&&(typeof imageData!=='string'||imageData.length>45000||(imageData&&!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(imageData))))throw new Error('사진 형식 또는 크기가 올바르지 않습니다. 사진을 다시 선택하세요.');
-  name=String(name||'').trim();ownerPrice=Number(ownerPrice);
+  name=String(name||'').trim();ownerPrice=priceValue_(ownerPrice);
   if(!name)throw new Error('품목명이 필요합니다.');if(!Number.isFinite(ownerPrice)||ownerPrice<0)throw new Error('기준단가가 올바르지 않습니다.');
   const ss=db_(),sh=ss.getSheetByName(SHEETS.PRODUCTS),rows=readObjects_(SHEETS.PRODUCTS,true);const now=new Date();
   const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];if(!headers.includes('imageData'))sh.getRange(1,headers.length+1).setValue('imageData');
-  const dup=rows.find(x=>bool_(x.active)&&String(x.name).trim().toLowerCase()===name.toLowerCase()&&x.id!==id);if(dup)throw new Error('같은 품목명이 이미 있습니다.');
-  if(id){const row=rows.find(x=>x.id===id);if(!row)throw new Error('품목을 찾을 수 없습니다.');updateRow_(sh,row._row,{name,ownerPrice,updatedAt:now,...(imageData===undefined?{}:{imageData})});return {id};}
+  const dup=rows.find(x=>bool_(x.active)&&String(x.name).trim().toLowerCase()===name.toLowerCase()&&String(x.id)!==String(id));if(dup)throw new Error('같은 품목명이 이미 있습니다.');
+  if(id){const row=rows.find(x=>String(x.id)===String(id));if(!row)throw new Error('품목을 찾을 수 없습니다.');updateRow_(sh,row._row,{name,ownerPrice,updatedAt:now,...(imageData===undefined?{}:{imageData})});return {id};}
   id=Utilities.getUuid();appendObject_(sh,['id','name','ownerPrice','active','createdAt','updatedAt','imageData'],{id,name,ownerPrice,active:true,createdAt:now,updatedAt:now,imageData:imageData||''});return {id};
 }
 function addWorker_(name){name=String(name||'').trim();if(!name)throw new Error('작업자 이름이 필요합니다.');const rows=readObjects_(SHEETS.WORKERS,true);if(rows.some(x=>bool_(x.active)&&String(x.name).toLowerCase()===name.toLowerCase()))throw new Error('같은 작업자 이름이 이미 있습니다.');const id=Utilities.getUuid(),now=new Date();appendObject_(db_().getSheetByName(SHEETS.WORKERS),['id','name','role','active','createdAt','updatedAt'],{id,name,role:'worker',active:true,createdAt:now,updatedAt:now});return{id};}
@@ -88,7 +96,7 @@ function updateWorker_(id,name){
   updateRow_(db_().getSheetByName(SHEETS.WORKERS),row._row,{name,updatedAt:new Date()});return{id};
 }
 function deleteWorker_(id){if(id==='owner-a')throw new Error('주인장 A는 삭제할 수 없습니다.');return softDelete_(SHEETS.WORKERS,id)}
-function softDelete_(sheetName,id){const sh=db_().getSheetByName(sheetName),rows=readObjects_(sheetName,true),row=rows.find(x=>x.id===id);if(!row)throw new Error('대상을 찾을 수 없습니다.');updateRow_(sh,row._row,{active:false,updatedAt:new Date()});return{id}}
+function softDelete_(sheetName,id){const sh=db_().getSheetByName(sheetName),rows=readObjects_(sheetName,true),row=rows.find(x=>String(x.id)===String(id));if(!row)throw new Error('대상을 찾을 수 없습니다.');updateRow_(sh,row._row,{active:false,updatedAt:new Date()});return{id}}
 function addEntries_(entries){if(!Array.isArray(entries)||!entries.length)throw new Error('저장할 작업내역이 없습니다.');const ss=db_(),sh=ss.getSheetByName(SHEETS.ENTRIES),products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id'),now=new Date();const rows=[];
   for(const e of entries){const p=products[e.productId],w=workers[e.workerId],q=Number(e.qty);if(!p||!bool_(p.active))throw new Error('유효하지 않은 품목이 포함되어 있습니다.');if(!w||!bool_(w.active))throw new Error('유효하지 않은 작업자가 포함되어 있습니다.');if(!validWorkDate_(e.date))throw new Error('날짜 형식이 올바르지 않습니다.');if(!Number.isSafeInteger(q)||q<=0)throw new Error('수량은 1 이상이어야 합니다.');const owner=priceValue_(p.ownerPrice);if(owner===null)throw new Error('품목 기준단가가 올바르지 않습니다.');const worker=Math.max(0,owner-50),report=Math.round(owner*1.1);rows.push({id:Utilities.getUuid(),date:e.date,workerId:w.id,productId:p.id,qty:q,ownerPriceSnapshot:owner,workerPriceSnapshot:worker,reportPriceSnapshot:report,createdAt:now,active:true,deletedAt:''});}
   const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);
@@ -99,7 +107,7 @@ function deleteEntry_(id){
   id=String(id||'').trim();if(!id)throw new Error('삭제할 작업내역 ID가 없습니다.');
   const sh=db_().getSheetByName(SHEETS.ENTRIES),rows=readObjects_(SHEETS.ENTRIES,true),row=rows.find(x=>String(x.id)===id);
   if(!row)throw new Error('작업내역을 찾을 수 없습니다.');
-  if(row.active===false||String(row.active).toLowerCase()==='false')throw new Error('이미 삭제된 작업내역입니다.');
+  if(!entryIsActive_(row))throw new Error('이미 삭제된 작업내역입니다.');
   updateRow_(sh,row._row,{active:false,deletedAt:new Date()});return{id};
 }
 // Parse zero separately from blank/invalid cells; resolve unpriced snapshot sets below.
@@ -114,12 +122,10 @@ function priceValue_(value){
 }
 function entryPrices_(entry,product){
   const savedOwner=priceValue_(entry.ownerPriceSnapshot),savedWorker=priceValue_(entry.workerPriceSnapshot),savedReport=priceValue_(entry.reportPriceSnapshot),currentOwner=priceValue_(product.ownerPrice);
-  // Entries created before the product was priced can contain zero in every snapshot.
-  // Resolve that whole price set together so worker/report zeros cannot mask the current rate.
-  const unpriced=(savedOwner===null||savedOwner===0)&&(savedWorker===null||savedWorker===0)&&(savedReport===null||savedReport===0)&&currentOwner>0;
-  const owner=unpriced?currentOwner:(savedOwner??currentOwner);
+  // A zero placeholder in just one column must not suppress a valid rate.
+  const owner=savedOwner>0?savedOwner:(currentOwner??savedOwner);
   if(owner===null)throw new Error('작업내역 '+entry.id+'의 저장 단가와 현재 품목 단가를 확인하세요.');
-  return {owner,worker:(!unpriced?savedWorker:null)??Math.max(0,owner-50),report:(!unpriced?savedReport:null)??Math.round(owner*1.1)};
+  return {owner,worker:savedWorker||Math.max(0,owner-50),report:savedReport||Math.round(owner*1.1)};
 }
 function updateEntry_(id,date,productId,qty){
   id=String(id||'').trim();productId=String(productId||'').trim();qty=Number(qty);
@@ -170,7 +176,7 @@ function saveDailyStatus_(date,delivery,visit){
   }finally{lock.releaseLock()}
 }
 function dailySummary_(date,workerId){
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw new Error('조회 날짜가 필요합니다.');
+  if(!validWorkDate_(date))throw new Error('조회 날짜가 필요합니다.');
   const products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id');
   const entries=readObjects_(SHEETS.ENTRIES).filter(x=>entryIsActive_(x)&&normalizeDate_(x.date)===date&&(!workerId||String(x.workerId)===String(workerId)));
   let ownerTotal=0,workerPayoutTotal=0,reportTotal=0;const bw={},bp={},detail=[];
@@ -190,7 +196,7 @@ function dailySummary_(date,workerId){
 }
 
 function monthlySummary_(month,workerId){
-  if(!/^\d{4}-\d{2}$/.test(String(month||'')))throw new Error('조회 월이 필요합니다.');
+  if(!validWorkDate_(month+'-01'))throw new Error('조회 월이 필요합니다.');
   const products=indexBy_(readObjects_(SHEETS.PRODUCTS),'id'),workers=indexBy_(readObjects_(SHEETS.WORKERS),'id');
   const entries=readObjects_(SHEETS.ENTRIES).filter(x=>entryIsActive_(x)&&normalizeDate_(x.date).slice(0,7)===month&&(!workerId||String(x.workerId)===String(workerId)));
   let qty=0,ownerTotal=0,workerPayoutTotal=0,reportTotal=0;const byDate={},byWorker={},detail=[];
@@ -219,7 +225,7 @@ function appendObject_(sh,headers,obj){sh.appendRow(headers.map(h=>obj[h]??''))}
 function updateRow_(sh,rowNum,patch){const h=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);Object.entries(patch).forEach(([k,v])=>{const idx=h.indexOf(k);if(idx>=0)sh.getRange(rowNum,idx+1).setValue(v)})}
 function indexBy_(arr,key){return arr.reduce((m,x)=>(m[x[key]]=x,m),{})}
 function bool_(v){return v===true||String(v).toLowerCase()==='true'||v===1||v==='1'}
-function entryIsActive_(x){return !(x.active===false||String(x.active).toLowerCase()==='false')}
+function entryIsActive_(x){return !x.deletedAt&&!['false','0'].includes(String(x.active).trim().toLowerCase())}
 function verifyAccess_(key){const expected=PropertiesService.getScriptProperties().getProperty('ACCESS_KEY');if(!expected)throw new Error('접속키가 없습니다. setupSystem()을 실행하세요.');if(String(key||'')!==expected)throw new Error('접속키 인증에 실패했습니다.')}
 function makeAccessKey_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'').slice(0,12)}
 

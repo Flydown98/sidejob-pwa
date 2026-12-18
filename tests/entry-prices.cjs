@@ -42,6 +42,20 @@ function verifyUnpricedCoffee(){
  console.log('PASS coffee regression: all-zero snapshots use current prices; daily/month/detail/group sums, no read mutation, real free/low prices, edit persistence');
 }
 function verifyBackend(){
+ {
+  const {api,data}=fixture();
+  data.Entries[1].splice(6,2,0,'0원');
+  const original=structuredClone(data.Entries);
+  for(const action of ['dailySummary','monthlySummary']){
+   const d=api({action,date:'2026-12-10',month:'2026-12'}).data;
+   assert.equal(d.totals.reportTotal,2290);
+   assert.equal(d.totals.workerPayoutTotal,1650);
+  }
+  assert.deepEqual(data.Entries,original);
+  assert.equal(api({action:'updateProduct',id:'p1',name:'기존 품목',ownerPrice:''}).ok,false);
+  assert.equal(api({action:'updateEntry',id:'saved',date:'2026-12-10',qty:3,productId:'p1'}).ok,true);
+  assert.deepEqual(data.Entries[1].slice(5,8),[200,150,220]);
+ }
  const {ctx,data,api}=fixture();
  const daily=api({action:'dailySummary',date:'2026-12-10'}).data;
  assert.deepEqual(daily.totals,{ownerTotal:2100,workerPayoutTotal:1650,reportTotal:2290});

@@ -3,7 +3,8 @@ const state={products:[],workers:[],draft:[],dailyData:null,monthlyData:null,acc
 const won=n=>`${Math.round(Number(n)||0).toLocaleString('ko-KR')}원`;
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 const calcPrices=p=>{const owner=Number(String(p.ownerPrice??'').trim().replace(/원$/, '').replace(/,/g,''));return {owner,worker:Math.max(0,owner-50),report:Math.round(owner*1.1)}};
-function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2200)}
+let toastTimer;
+function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),2200)}
 function setStatus(text,type=''){const el=$('#status');el.textContent=text;el.className=`status ${type}`}
 function apiUrl(){return (window.APP_CONFIG?.API_URL||'').trim()}
 async function api(action,payload={}){
@@ -16,7 +17,8 @@ async function init(){
   if(!state.accessKey){$('#authModal').classList.add('open');return}await refreshAll();await loadWorkDayStatus();
 }
 async function refreshAll(){
-  try{setStatus('동기화 중');const data=await api('bootstrap');state.products=data.products||[];state.workers=data.workers||[];renderAll();setStatus('연결됨','ok')}
+  try{setStatus('동기화 중');const data=await api('bootstrap');const normalizeId=x=>({...x,id:String(x.id)});
+    state.products=(data.products||[]).map(normalizeId);state.workers=(data.workers||[]).map(normalizeId);renderAll();setStatus('연결됨','ok');return true}
   catch(e){setStatus('연결 실패','bad');toast(e.message);if(/접속키|인증/.test(e.message))$('#authModal').classList.add('open')}
 }
 function renderAll(){renderWorkerSelects();renderProductButtons();renderDraft();renderProductList();renderWorkerList()}
@@ -31,7 +33,10 @@ function renderProductButtons(){const items=filteredProducts($('#productSearch')
 function addDraft(productId){const workerId=$('#workerSelect').value,date=$('#workDate').value;if(!workerId||!date)return toast('날짜와 작업자를 선택하세요.');const existing=state.draft.find(x=>x.productId===productId&&x.workerId===workerId&&x.date===date);if(existing)existing.qty++;else state.draft.push({productId,workerId,date,qty:1});renderDraft()}
 function draftTotals(){let owner=0,worker=0,report=0;for(const d of state.draft){const p=state.products.find(x=>x.id===d.productId),w=state.workers.find(x=>x.id===d.workerId);if(!p||!w)continue;const c=calcPrices(p),q=Number(d.qty)||0,isOwner=w.role==='owner';owner+=c.owner*q;if(isOwner)report+=c.owner*q;else{worker+=c.worker*q;report+=c.report*q}}return{owner,worker,report}}
 function renderDraft(){
-  $('#draftEntries').innerHTML=state.draft.length?state.draft.map((d,i)=>{const p=state.products.find(x=>x.id===d.productId),w=state.workers.find(x=>x.id===d.workerId),c=p?calcPrices(p):{owner:0,worker:0},unit=w?.role==='owner'?c.owner:c.worker;return `<div class="entry"><div>${productPhoto(p)}<strong class="product-name">${esc(p?.name||'삭제된 품목')}</strong><div class="meta">${esc(d.date)}</div></div><div class="worker"><span class="pill">${esc(w?.name||'작업자')}</span></div><div class="qty-control"><button data-qty="${i}" data-delta="-1">−</button><input data-qty-input="${i}" type="number" min="1" value="${Number(d.qty)||1}"><button data-qty="${i}" data-delta="1">+</button></div><div class="remove"><button class="btn danger small" data-remove="${i}">삭제</button><div class="meta amount">${won(unit*(Number(d.qty)||0))}</div></div></div>`}).join(''):'<div class="empty">품목 버튼을 눌러 작업수량을 추가하세요.</div>';
+  $('#draftEntries').innerHTML=state.draft.length?state.draft.map((d,i)=>{const p=state.products.find(x=>x.id===d.productId),w=state.workers.find(x=>x.id===d.workerId),c=p?calcPrices(p):{owner:0,worker:0},unit=w?.role==='owner'?c.owner:c.worker;return `<div class="entry"><div>${productPhoto(p)}<strong class="product-name">${esc(p?.name||'삭제된 품목')}</strong><div class="meta">${esc(d.date)}</div></div><div class="worker"><span class="pill">${esc(w?.name||'작업자')}</span></div><div class="qty-control"><button data-qty="${i}" data-delta="-1">−</button><input data-qty-input="${i}" type="number" min="1" value="${d.qty||''}"><button data-qty="${i}" data-delta="1">+</button></div><div class="remove"><button class="btn danger small" data-remove="${i}">삭제</button><div class="meta amount">${won(unit*(Number(d.qty)||0))}</div></div></div>`}).join(''):'<div class="empty">품목 버튼을 눌러 작업수량을 추가하세요.</div>';
+  renderDraftTotals();
+}
+function renderDraftTotals(){
   const t=draftTotals();$('#draftOwnerTotal').textContent=won(t.owner);$('#draftWorkerTotal').textContent=won(t.worker);$('#draftReportTotal').textContent=won(t.report);
 }
 function renderProductList(){const items=filteredProducts($('#dbSearch').value||'');$('#productList').innerHTML=items.length?items.map(p=>{const c=calcPrices(p);return `<div class="entry product-db-entry"><div>${productPhoto(p)}<strong class="product-name">${esc(p.name)}</strong><div class="meta">기준 ${won(c.owner)} · 직원 ${won(c.worker)} · 보고 ${won(c.report)}</div></div><div class="row-actions"><button class="btn soft small" data-edit-product="${esc(p.id)}">수정</button> <button class="btn danger small" data-delete-product="${esc(p.id)}">삭제</button></div></div>`}).join(''):'<div class="empty">등록된 품목이 없습니다.</div>'}
@@ -39,11 +44,11 @@ function renderWorkerList(){const items=state.workers.filter(w=>w.active!==false
 
 async function loadWorkDayStatus(){
   const date=$('#workDate').value;if(!date)return;
-  try{const d=await api('getDailyStatus',{date});$('#workDelivery').checked=!!d.delivery;$('#workVisit').checked=!!d.visit}catch(e){toast(e.message)}
+  try{const d=await api('getDailyStatus',{date});if(date!==$('#workDate').value)return;$('#workDelivery').checked=!!d.delivery;$('#workVisit').checked=!!d.visit}catch(e){toast(e.message)}
 }
 async function saveWorkDayStatus(){
   const date=$('#workDate').value;if(!date)return;
-  try{const d=await api('saveDailyStatus',{date,delivery:$('#workDelivery').checked,visit:$('#workVisit').checked});syncStatusControls(d);toast('일자 표시 저장')}catch(e){toast(e.message)}
+  try{const d=await api('saveDailyStatus',{date,delivery:$('#workDelivery').checked,visit:$('#workVisit').checked});syncStatusControls(d);toast('일자 표시 저장');if(state.monthlyData&&date.startsWith($('#monthlyMonth').value))loadMonthly()}catch(e){toast(e.message)}
 }
 function syncStatusControls(d){
   if($('#workDate').value===d.date){$('#workDelivery').checked=!!d.delivery;$('#workVisit').checked=!!d.visit}
@@ -53,24 +58,62 @@ async function saveDailyViewStatus(){
   const date=$('#dailyDate').value;if(!date)return;
   try{const d=await api('saveDailyStatus',{date,delivery:$('#dailyDelivery').checked,visit:$('#dailyVisit').checked});syncStatusControls(d);toast('일자 표시 저장');if(state.monthlyData&&date.slice(0,7)===$('#monthlyMonth').value)loadMonthly()}catch(e){toast(e.message)}
 }
+const requests={daily:0,monthly:0};
+async function refreshReports(message){
+  const results=await Promise.all([
+    requests.daily?loadDaily():true,
+    requests.monthly?loadMonthly():true
+  ]);
+  toast(results.includes(false)?message+' · 정산을 다시 조회해 주세요.':message);
+}
 async function loadDaily(){
+  const request=++requests.daily;
+  $('#dailyDelivery').disabled=$('#dailyVisit').disabled=true;
+  const panel=$('#daily');
+  panel.setAttribute('aria-busy','true');
+  panel.classList.remove('query-error');
   try{
-    const date=$('#dailyDate').value,workerId=$('#dailyWorker').value,d=await api('dailySummary',{date,workerId});state.dailyData=d;$('#dailyDelivery').checked=!!d.status?.delivery;$('#dailyVisit').checked=!!d.status?.visit;
+    const date=$('#dailyDate').value,workerId=$('#dailyWorker').value,d=await api('dailySummary',{date,workerId});
+    if(request!==requests.daily)return;
+    state.dailyData=d;$('#dailyDelivery').checked=!!d.status?.delivery;$('#dailyVisit').checked=!!d.status?.visit;
     $('#dailyOwnerTotal').textContent=won(d.totals.ownerTotal);$('#dailyWorkerTotal').textContent=won(d.totals.workerPayoutTotal);$('#dailyReportTotal').textContent=won(d.totals.reportTotal);
     $('#workerSummary').innerHTML=table(['작업자','구분','수량','기준','직원지급','보고'],d.byWorker.map(x=>[esc(x.workerName),x.role==='owner'?'주인장':'직원',num(x.qty),won(x.ownerTotal),won(x.workerPayout),won(x.reportTotal)]),'worker-summary');
     $('#productSummary').innerHTML=table(['품목','수량','기준단가','직원단가','보고단가','기준금액','직원지급','보고'],d.byProduct.map(x=>[productLabel(x),num(x.qty),won(x.ownerPrice),won(x.workerPrice),won(x.reportPrice),won(x.ownerTotal),won(x.workerPayout),won(x.reportTotal)]),'product-summary');
     $('#dailyDetails').innerHTML=table(['시간','작업자','품목','수량','지급단가','지급금액','보고','관리'],d.entries.map(x=>[esc(x.createdAtLabel),esc(x.workerName),productLabel(x),num(x.qty),won(x.payoutUnit),won(x.payoutTotal),won(x.reportTotal),entryActions(x.id,'daily')]),'daily-detail');toast(`${date} 조회 완료`);
-  }catch(e){toast(e.message)}
+    return true;
+  }catch(e){
+    if(request!==requests.daily)return;
+    panel.classList.add('query-error');
+    state.dailyData=null;
+    toast(e.message);return false;
+  }finally{
+    if(request===requests.daily){
+      panel.setAttribute('aria-busy','false');
+      $('#dailyDelivery').disabled=$('#dailyVisit').disabled=!state.dailyData;
+    }
+  }
 }
 async function loadMonthly(){
+  const request=++requests.monthly;
+  const panel=$('#monthly');
+  panel.setAttribute('aria-busy','true');
+  panel.classList.remove('query-error');
   try{
-    const month=$('#monthlyMonth').value,workerId=$('#monthlyWorker').value,d=await api('monthlySummary',{month,workerId});state.monthlyData=d;
+    const month=$('#monthlyMonth').value,workerId=$('#monthlyWorker').value,d=await api('monthlySummary',{month,workerId});
+    if(request!==requests.monthly)return;
+    state.monthlyData=d;
     $('#monthlyQty').textContent=`${num(d.totals.qty)}개`;$('#monthlyOwnerTotal').textContent=won(d.totals.ownerTotal);$('#monthlyWorkerTotal').textContent=won(d.totals.workerPayoutTotal);$('#monthlyReportTotal').textContent=won(d.totals.reportTotal);
     renderCalendar(month,d.byDate||[],d.statuses||{});renderMonthlyPeople(d.byWorker||[],workerId);
     $('#monthlyByDate').innerHTML=table(['날짜','수량','기준금액','직원지급','보고'],(d.byDate||[]).map(x=>[esc(x.date),`${num(x.qty)}개`,won(x.ownerTotal),won(x.workerPayoutTotal),won(x.reportTotal)]),'monthly-date');
     $('#monthlyDetails').innerHTML=table(['날짜','작업자','품목','수량','지급단가','지급금액','보고','관리'],(d.entries||[]).map(x=>[esc(x.date),esc(x.workerName),productLabel(x),num(x.qty),won(x.payoutUnit),won(x.payoutTotal),won(x.reportTotal),entryActions(x.id,'monthly')]),'monthly-detail');
     const selected=state.workers.find(w=>String(w.id)===String(workerId));$('#calendarTitle').textContent=`${month.replace('-','년 ')}월 ${selected?`· ${selected.name}`:'· 전체'}`;toast(`${month} 조회 완료`);
-  }catch(e){toast(e.message)}
+    return true;
+  }catch(e){
+    if(request!==requests.monthly)return;
+    panel.classList.add('query-error');
+    state.monthlyData=null;
+    toast(e.message);return false;
+  }finally{if(request===requests.monthly)panel.setAttribute('aria-busy','false')}
 }
 function entryActions(id,context){return `<div class="row-actions"><button class="btn soft small" data-edit-entry="${esc(id)}" data-entry-context="${context}">수정</button><button class="btn danger small" data-delete-entry="${esc(id)}" data-delete-context="${context}">삭제</button></div>`}
 function renderCalendar(month,byDate,statuses={}){
@@ -82,7 +125,7 @@ function renderMonthlyPeople(items,activeId){
   if(!items.length){$('#monthlyByWorker').innerHTML='<div class="empty">내역이 없습니다.</div>';return}
   $('#monthlyByWorker').innerHTML=items.map(x=>{const receive=x.role==='owner'?x.ownerTotal:x.workerPayout;return `<button class="person-card ${String(activeId)===String(x.workerId)?'active':''}" data-month-worker="${esc(x.workerId)}"><div class="person-head"><span class="person-name">${esc(x.workerName)}</span><span class="pill">${x.role==='owner'?'주인장':'직원'}</span></div><div class="person-stat">${num(x.qty)}개 · 기준 ${won(x.ownerTotal)}</div><div class="person-money">받을 금액 ${won(receive)}</div><div class="person-stat">보고 ${won(x.reportTotal)}</div></button>`}).join('');
 }
-function table(headers,rows,cls=''){if(!rows.length)return '<div class="empty">내역이 없습니다.</div>';return `<table class="table ${cls}"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
+function table(headers,rows,cls=''){if(!rows.length)return '<div class="empty">내역이 없습니다.</div>';return `<table class="table ${cls}"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map((v,i)=>`<td data-label="${esc(headers[i])}">${v}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
 
 function openEntryEdit(id,context){
   const source=context==='daily'?state.dailyData:state.monthlyData,entry=source?.entries?.find(x=>String(x.id)===String(id));if(!entry)return toast('수정할 내역을 찾을 수 없습니다. 다시 조회해주세요.');
@@ -91,19 +134,19 @@ function openEntryEdit(id,context){
 }
 async function saveEntryEdit(){
   const id=$('#entryId').value,date=$('#entryDate').value,productId=$('#entryProduct').value,qty=Number($('#entryQty').value),context=$('#entryContext').value;if(!date||!productId||!Number.isSafeInteger(qty)||qty<1)return toast('날짜·품목·수량을 확인하세요.');
-  const button=$('#saveEntryEdit');if(button.disabled)return;button.disabled=true;
-  try{await api('updateEntry',{id,date,productId,qty});$('#entryModal').classList.remove('open');if(state.dailyData||context==='daily')await loadDaily();if(state.monthlyData||context==='monthly')await loadMonthly();toast('작업내역 수정 완료')}catch(e){toast(e.message)}finally{button.disabled=false}
+  const button=$('#saveEntryEdit');if(button.disabled)return;button.disabled=true;$('#closeEntryModal').disabled=true;
+  try{await api('updateEntry',{id,date,productId,qty});$('#entryModal').classList.remove('open');await refreshReports('작업내역 수정 완료')}catch(e){toast(e.message)}finally{button.disabled=false;$('#closeEntryModal').disabled=false}
 }
 
 let productImageData='',photoRevision=0;
-function openProduct(p){photoRevision++;productImageData=p?.imageData||'';$('#productPhoto').value='';$('#saveProduct').disabled=false;$('#productId').value=p?.id||'';$('#productName').value=p?.name||'';$('#ownerPrice').value=p?.ownerPrice||'';$('#productModalTitle').textContent=p?'품목 수정':'품목 추가';updatePricePreview();renderPhotoPreview();$('#productModal').classList.add('open')}
+function openProduct(p){photoRevision++;productImageData=p?.imageData||'';$('#productPhoto').value='';$('#saveProduct').disabled=false;$('#productId').value=p?.id||'';$('#productName').value=p?.name||'';$('#ownerPrice').value=p&&String(p.ownerPrice??'').trim()?calcPrices(p).owner:'';$('#productModalTitle').textContent=p?'품목 수정':'품목 추가';updatePricePreview();renderPhotoPreview();$('#productModal').classList.add('open')}
 function updatePricePreview(){const v=Number($('#ownerPrice').value)||0;$('#pricePreview').textContent=v?`주인장 ${won(v)} (수수료 없음) / 직원 지급 ${won(Math.max(0,v-50))} / 직원 보고 ${won(Math.round(v*1.1))}`:''}
 function switchTab(id){$$('.tab').forEach(x=>x.classList.toggle('active',x.dataset.tab===id));$$('.panel').forEach(x=>x.classList.toggle('active',x.id===id));window.scrollTo({top:0,behavior:'smooth'})}
 
 function preparePrintData(data,products){
   const productMap=new Map(products.map(p=>[String(p.id),p])),summary=new Map();
   const entries=(data.entries||[]).map(x=>{
-    const p=productMap.get(String(x.productId)),raw=p?.ownerPrice??x.currentOwnerPrice??x.ownerPrice;
+    const p=productMap.get(String(x.productId)),raw=x.currentOwnerPrice??p?.ownerPrice??x.ownerPrice;
     const owner=Number(String(raw).trim().replace(/원$/, '').replace(/,/g,'')),valid=raw!==null&&raw!==undefined&&raw!==''&&Number.isFinite(owner)&&owner>=0;
     const c=valid?{owner,worker:Math.max(0,owner-50),report:Math.round(owner*1.1)}:{owner:Number(x.ownerPrice),worker:Number(x.workerPrice),report:Number(x.reportPrice)};
     const q=Number(x.qty)||0,isOwner=x.role==='owner',id=String(x.workerId);
@@ -145,7 +188,7 @@ async function printMonthly(fullRate=false){
       const rateLabel=w.role==='owner'?'적용단가':(fullRate?'원단가':'부업단가');
       const badgeLabel=fullRate?'원단가 정산':'개인 정산';
       const note=w.role==='owner'?'':(fullRate?'<div class="print-note">※ 차감 없이 현재 품목DB의 주인장 단가를 그대로 적용한 인쇄본입니다.</div>':'<div class="print-note">※ 직원 정산표는 현재 품목DB 단가에서 50원을 뺀 직원단가만 적용합니다.</div>');
-      pages+=`<section class="print-page"><div class="print-title"><div><h1>${esc(month.replace('-','년 '))}월 작업 정산</h1><p>${esc(w.name)} · ${w.role==='owner'?'주인장':'직원'}${w.role==='owner'?'':(fullRate?' · ':' · ')}</p></div><div class="print-badge">${badgeLabel}</div></div><div class="print-metrics print-metrics-simple"><div><span>총 작업수량</span><b>${num(sum.qty)}개</b></div><div><span>월 합계</span><b>${won(receive)}</b></div></div><table class="print-table"><thead><tr><th>날짜</th><th>품목</th><th>수량</th><th>${rateLabel}</th><th>금액</th></tr></thead><tbody>${grouped.length?grouped.map(x=>`<tr><td>${esc(x.date)}</td><td>${esc(x.productName)}</td><td>${num(x.qty)}개</td><td>${won(x.unit)}</td><td>${won(x.total)}</td></tr>`).join(''):'<tr><td colspan="5" class="print-empty">이 달의 작업내역이 없습니다.</td></tr>'}</tbody><tfoot><tr><td colspan="2">합계</td><td>${num(sum.qty)}개</td><td></td><td>${won(receive)}</td></tr></tfoot></table>${note}</section>`;
+      pages+=`<section class="print-page"><div class="print-title"><div><h1>${esc(month.replace('-','년 '))}월 작업 정산</h1><p>${esc(w.name)} · ${w.role==='owner'?'주인장':'직원'}</p></div><div class="print-badge">${badgeLabel}</div></div><div class="print-metrics print-metrics-simple"><div><span>총 작업수량</span><b>${num(sum.qty)}개</b></div><div><span>월 합계</span><b>${won(receive)}</b></div></div><table class="print-table"><thead><tr><th>날짜</th><th>품목</th><th>수량</th><th>${rateLabel}</th><th>금액</th></tr></thead><tbody>${grouped.length?grouped.map(x=>`<tr><td>${esc(x.date)}</td><td>${esc(x.productName)}</td><td>${num(x.qty)}개</td><td>${won(x.unit)}</td><td>${won(x.total)}</td></tr>`).join(''):'<tr><td colspan="5" class="print-empty">이 달의 작업내역이 없습니다.</td></tr>'}</tbody><tfoot><tr><td colspan="2">합계</td><td>${num(sum.qty)}개</td><td></td><td>${won(receive)}</td></tr></tfoot></table>${note}</section>`;
     }
 
     // 마지막 전체 총계: 주인장 + 직원별 수수료 포함 금액을 각각 표시한다.
@@ -168,11 +211,16 @@ async function printMonthly(fullRate=false){
 
 function bind(){
   $('#productPhoto').onchange=selectProductPhoto;
-  $('#removeProductPhoto').onclick=()=>{photoRevision++;productImageData='';$('#productPhoto').value='';renderPhotoPreview()};
+  $('#removeProductPhoto').onclick=()=>{photoRevision++;$('#saveProduct').disabled=false;productImageData='';$('#productPhoto').value='';renderPhotoPreview()};
   $('#entryProduct').onchange=renderEntryPhoto;
   $('#closePhotoViewer').onclick=()=>$('#photoViewer').close();
 
-  $$('.tab').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('#productSearch').oninput=renderProductButtons;$('#dbSearch').oninput=renderProductList;$('#ownerPrice').oninput=updatePricePreview;
+  $$('.tab').forEach(b=>b.onclick=()=>{
+    const tab=b.dataset.tab;
+    switchTab(tab);
+    if(tab==='daily'&&!state.dailyData)loadDaily();
+    if(tab==='monthly'&&!state.monthlyData)loadMonthly();
+  });$('#productSearch').oninput=renderProductButtons;$('#dbSearch').oninput=renderProductList;$('#ownerPrice').oninput=updatePricePreview;
   document.addEventListener('click',async e=>{
     const photo=e.target.closest('[data-photo]');if(photo){const img=photo.tagName==='IMG'?photo:photo.querySelector('img');$('#largeProductPhoto').src=img.src;$('#largeProductPhoto').alt=img.alt;$('#photoViewer').showModal();return}
     const a=e.target.closest('[data-add-product]');if(a)return addDraft(a.dataset.addProduct);
@@ -181,23 +229,50 @@ function bind(){
     const cd=e.target.closest('[data-calendar-date]');if(cd){$('#dailyDate').value=cd.dataset.calendarDate;$('#dailyWorker').value=$('#monthlyWorker').value;switchTab('daily');return loadDaily()}
     const mw=e.target.closest('[data-month-worker]');if(mw){$('#monthlyWorker').value=mw.dataset.monthWorker;return loadMonthly()}
     const ee=e.target.closest('[data-edit-entry]');if(ee)return openEntryEdit(ee.dataset.editEntry,ee.dataset.entryContext);
-    const de=e.target.closest('[data-delete-entry]');if(de){if(!confirm('이 작업내역을 삭제할까요? 합계에서도 제외됩니다.'))return;try{await api('deleteEntry',{id:de.dataset.deleteEntry});toast('삭제 완료');if(state.dailyData||de.dataset.deleteContext==='daily')await loadDaily();if(state.monthlyData||de.dataset.deleteContext==='monthly')await loadMonthly()}catch(err){toast(err.message)}return}
+    const de=e.target.closest('[data-delete-entry]');if(de){if(!confirm('이 작업내역을 삭제할까요? 합계에서도 제외됩니다.'))return;try{await api('deleteEntry',{id:de.dataset.deleteEntry});await refreshReports('삭제 완료')}catch(err){toast(err.message)}return}
     const ep=e.target.closest('[data-edit-product]');if(ep)return openProduct(state.products.find(x=>String(x.id)===String(ep.dataset.editProduct)));
     const dp=e.target.closest('[data-delete-product]');if(dp&&confirm('이 품목을 삭제(비활성화)할까요? 기존 작업내역은 유지됩니다.')){try{await api('deleteProduct',{id:dp.dataset.deleteProduct});await refreshAll();toast('품목 삭제 완료')}catch(err){toast(err.message)}return}
-    const ew=e.target.closest('[data-edit-worker]');if(ew){const w=state.workers.find(x=>String(x.id)===String(ew.dataset.editWorker));if(!w)return toast('작업자를 찾을 수 없습니다.');const name=prompt(`${w.role==='owner'?'주인장':'작업자'} 이름을 변경하세요.`,w.name);if(name===null)return;const trimmed=name.trim();if(!trimmed)return toast('이름을 입력하세요.');try{await api('updateWorker',{id:w.id,name:trimmed});await refreshAll();toast('이름 수정 완료')}catch(err){toast(err.message)}return}
-    const dw=e.target.closest('[data-delete-worker]');if(dw&&confirm('이 작업자를 삭제(비활성화)할까요? 기존 작업내역은 유지됩니다.')){try{await api('deleteWorker',{id:dw.dataset.deleteWorker});await refreshAll();toast('작업자 삭제 완료')}catch(err){toast(err.message)}return}
+    const ew=e.target.closest('[data-edit-worker]');if(ew){const w=state.workers.find(x=>String(x.id)===String(ew.dataset.editWorker));if(!w)return toast('작업자를 찾을 수 없습니다.');const name=prompt(`${w.role==='owner'?'주인장':'작업자'} 이름을 변경하세요.`,w.name);if(name===null)return;const trimmed=name.trim();if(!trimmed)return toast('이름을 입력하세요.');try{await api('updateWorker',{id:w.id,name:trimmed});await refreshAll();await refreshReports('이름 수정 완료')}catch(err){toast(err.message)}return}
+    const dw=e.target.closest('[data-delete-worker]');if(dw&&confirm('이 작업자를 삭제(비활성화)할까요? 기존 작업내역은 유지됩니다.')){try{await api('deleteWorker',{id:dw.dataset.deleteWorker});await refreshAll();await refreshReports('작업자 삭제 완료')}catch(err){toast(err.message)}return}
   });
-  document.addEventListener('change',e=>{if(e.target.matches('[data-qty-input]')){const i=Number(e.target.dataset.qtyInput);state.draft[i].qty=Math.max(1,Math.floor(Number(e.target.value)||1));renderDraft()}});
+  // Keep the focused control in place so blur cannot swallow a save or +/- click.
+  $('#draftEntries').oninput=e=>{
+    if(!e.target.matches('[data-qty-input]'))return;
+    const d=state.draft[Number(e.target.dataset.qtyInput)];
+    const qty=Number(e.target.value);
+    d.qty=Number.isSafeInteger(qty)&&qty>0?qty:0;
+    const p=state.products.find(x=>x.id===d.productId);
+    const w=state.workers.find(x=>x.id===d.workerId);
+    const prices=p&&calcPrices(p);
+    e.target.closest('.entry').querySelector('.amount').textContent=
+      prices?won((w?.role==='owner'?prices.owner:prices.worker)*d.qty):'—';
+    renderDraftTotals();
+  };
   $('#saveEntries').onclick=async()=>{
     if($('#saveEntries').disabled)return;if(!state.draft.length)return toast('저장할 작업이 없습니다.');
+    if(state.draft.some(d=>!Number.isSafeInteger(d.qty)||d.qty<1))return toast('수량은 1 이상의 정수로 입력하세요.');
     const controls=$$('#work button,#work input,#work select'),disabled=controls.map(x=>x.disabled),entries=state.draft.map(x=>({...x}));controls.forEach(x=>x.disabled=true);
-    try{await api('addEntries',{entries});state.draft=[];renderDraft();toast(`${entries.length}건 저장 완료`)}catch(e){toast(e.message)}finally{controls.forEach((x,i)=>x.disabled=disabled[i])}
+    try{await api('addEntries',{entries});state.draft=[];renderDraft();await refreshReports(`${entries.length}건 저장 완료`)}catch(e){toast(e.message)}finally{controls.forEach((x,i)=>x.disabled=disabled[i])}
   };
   $('#clearDraft').onclick=()=>{if(state.draft.length&&confirm('입력 중인 내용을 모두 비울까요?')){state.draft=[];renderDraft()}};
   $('#workDate').onchange=loadWorkDayStatus;$('#workDelivery').onchange=saveWorkDayStatus;$('#workVisit').onchange=saveWorkDayStatus;$('#dailyDate').onchange=loadDaily;$('#dailyDelivery').onchange=saveDailyViewStatus;$('#dailyVisit').onchange=saveDailyViewStatus;
-  $('#loadDaily').onclick=loadDaily;$('#loadMonthly').onclick=loadMonthly;$('#monthlyWorker').onchange=loadMonthly;$('#dailyWorker').onchange=loadDaily;$('#printMonthly').onclick=()=>printMonthly(false);$('#printMonthlyFull').onclick=()=>printMonthly(true);
+  $('#loadDaily').onclick=loadDaily;$('#loadMonthly').onclick=loadMonthly;$('#monthlyMonth').onchange=loadMonthly;$('#monthlyWorker').onchange=loadMonthly;$('#dailyWorker').onchange=loadDaily;$('#printMonthly').onclick=()=>printMonthly(false);$('#printMonthlyFull').onclick=()=>printMonthly(true);
   $('#newProduct').onclick=()=>openProduct(null);$('#closeProductModal').onclick=()=>$('#productModal').classList.remove('open');$('#closeEntryModal').onclick=()=>$('#entryModal').classList.remove('open');$('#saveEntryEdit').onclick=saveEntryEdit;
-  $('#saveProduct').onclick=async()=>{const id=$('#productId').value,name=$('#productName').value.trim(),ownerPrice=Number($('#ownerPrice').value);if(!name||ownerPrice<0)return toast('품목명과 기준단가를 확인하세요.');try{await api(id?'updateProduct':'addProduct',{id,name,ownerPrice,imageData:productImageData});$('#productModal').classList.remove('open');await refreshAll();toast('품목 저장 완료')}catch(e){toast(e.message)}};
+  $('#saveProduct').onclick=async()=>{
+    const id=$('#productId').value,name=$('#productName').value.trim(),input=$('#ownerPrice');
+    if(!name||!input.value||!input.validity.valid)return toast('품목명과 기준단가를 확인하세요.');
+    const save=$('#saveProduct'),close=$('#closeProductModal');
+    if(save.disabled)return;
+    const fields=$$('#productModal input,#productModal textarea,#removeProductPhoto');
+    fields.forEach(field=>field.disabled=true);
+    save.disabled=close.disabled=true;
+    try{
+      await api(id?'updateProduct':'addProduct',{id,name,ownerPrice:Number(input.value),imageData:productImageData});
+      const synced=await refreshAll();
+      $('#productModal').classList.remove('open');
+      await refreshReports(synced?'품목 저장 완료':'품목 저장 완료 · 목록을 다시 불러와 주세요.');
+    }catch(e){toast(e.message)}finally{fields.forEach(field=>field.disabled=false);save.disabled=close.disabled=false}
+  };
   $('#addWorker').onclick=async()=>{const name=$('#newWorkerName').value.trim();if(!name)return toast('작업자 이름을 입력하세요.');try{await api('addWorker',{name});$('#newWorkerName').value='';await refreshAll();toast('작업자 추가 완료')}catch(e){toast(e.message)}};
   $('#backupNow').onclick=async()=>{try{const d=await api('backupNow');toast(`백업 완료: ${d.fileName}`)}catch(e){toast(e.message)}};
   $('#saveAccessKey').onclick=async()=>{const key=$('#accessKey').value.trim();if(!key)return toast('접속키를 입력하세요.');state.accessKey=key;localStorage.setItem('sidejobAccessKey',key);$('#authModal').classList.remove('open');await refreshAll();await loadWorkDayStatus()};
@@ -223,7 +298,7 @@ async function selectProductPhoto(){
     bitmap.close();if(!safePhoto(result))throw new Error('사진을 줄일 수 없습니다. 다른 사진을 선택하세요.');
     if(revision===photoRevision){productImageData=result;renderPhotoPreview()}
   }catch(e){toast(e.message||'사진을 읽을 수 없습니다.')}
-  finally{$('#saveProduct').disabled=false}
+  finally{if(revision===photoRevision)$('#saveProduct').disabled=false}
 }
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-photo]')){e.preventDefault();e.target.click()}});
 
